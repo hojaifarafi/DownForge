@@ -134,7 +134,7 @@ export function SettingsModal({ isOpen, onClose, onSaved }) {
                   type="number"
                   min="1024"
                   max="65535"
-                  value={config?.port || 8080}
+                  value={config?.port || 27490}
                   onChange={(e) => setConfig({ ...config, port: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500/60"
                 />

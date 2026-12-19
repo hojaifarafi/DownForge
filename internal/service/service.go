@@ -10,6 +10,7 @@ import (
 
 // GenerateSystemdUnit generates a systemd service file string for Linux
 func GenerateSystemdUnit(execPath, user string) string {
+	workDir := filepath.Dir(execPath)
 	return fmt.Sprintf(`[Unit]
 Description=DownForge Download Manager Service
 After=network.target network-online.target
@@ -18,17 +19,18 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=%s
-ExecStart=%s -port 8080
+WorkingDirectory=%s
+ExecStart=%s -port 27490
 Restart=always
 RestartSec=5s
 LimitNOFILE=65536
 
 # Environment
-Environment=DOWNFORGE_PORT=8080
+Environment=DOWNFORGE_PORT=27490
 
 [Install]
 WantedBy=multi-user.target
-`, user, execPath)
+`, user, workDir, execPath)
 }
 
 // InstallLinuxService installs the current binary as a systemd service
@@ -46,12 +48,40 @@ func InstallLinuxService() error {
 		return fmt.Errorf("failed to resolve executable path: %w", err)
 	}
 
-	currentUser := os.Getenv("USER")
+	currentUser := os.Getenv("SUDO_USER")
+	if currentUser == "" {
+		currentUser = os.Getenv("USER")
+	}
 	if currentUser == "" {
 		currentUser = "root"
 	}
 
-	serviceContent := GenerateSystemdUnit(execPath, currentUser)
+	// Copy installation files into /opt/downforge
+	installDir := "/opt/downforge"
+	targetExec := filepath.Join(installDir, "downforge")
+	if err := exec.Command("sudo", "mkdir", "-p", filepath.Join(installDir, "web")).Run(); err != nil {
+		return fmt.Errorf("failed to create %s: %w", installDir, err)
+	}
+	if execPath != targetExec {
+		if err := exec.Command("sudo", "cp", "-f", execPath, targetExec).Run(); err != nil {
+			return fmt.Errorf("failed to copy binary to %s: %w", targetExec, err)
+		}
+		_ = exec.Command("sudo", "chmod", "0755", targetExec).Run()
+	}
+
+	// Copy web/dist alongside /opt/downforge/web/dist if present next to the source binary
+	srcDist := filepath.Join(filepath.Dir(execPath), "web", "dist")
+	if fi, statErr := os.Stat(srcDist); statErr == nil && fi.IsDir() {
+		targetDist := filepath.Join(installDir, "web", "dist")
+		if srcDist != targetDist {
+			_ = exec.Command("sudo", "rm", "-rf", targetDist).Run()
+			_ = exec.Command("sudo", "cp", "-r", srcDist, targetDist).Run()
+		}
+	}
+
+	_ = exec.Command("sudo", "ln", "-sfn", targetExec, "/usr/local/bin/downforge").Run()
+
+	serviceContent := GenerateSystemdUnit(targetExec, currentUser)
 	servicePath := "/etc/systemd/system/downforge.service"
 
 	err = os.WriteFile("/tmp/downforge.service", []byte(serviceContent), 0644)

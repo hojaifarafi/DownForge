@@ -66,7 +66,7 @@ func DefaultConfig() *Config {
 
 	return &Config{
 		Host:              "0.0.0.0",
-		Port:              8080,
+		Port:              27490,
 		DownloadDir:       downloadDir,
 		DBPath:            filepath.Join(appDir, "downforge.db"),
 		MaxConcurrent:     3,

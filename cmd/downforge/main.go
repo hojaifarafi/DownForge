@@ -21,7 +21,7 @@ import (
 
 func main() {
 	// Parse CLI flags
-	portFlag := flag.Int("port", 0, "HTTP server port (default 8080)")
+	portFlag := flag.Int("port", 0, "HTTP server port (default 27490)")
 	hostFlag := flag.String("host", "", "HTTP server host (default 0.0.0.0)")
 	dirFlag := flag.String("dir", "", "Download directory")
 	dbFlag := flag.String("db", "", "SQLite database path")
@@ -152,14 +152,20 @@ func findStaticDir() string {
 		"dist",
 	}
 
-	// 2. Relative to executable location
+	// 2. Relative to executable location (resolving symlinks such as /usr/bin/downforge -> /opt/downforge/downforge)
 	if execPath, err := os.Executable(); err == nil {
+		if resolved, symErr := filepath.EvalSymlinks(execPath); symErr == nil {
+			execPath = resolved
+		}
 		execDir := filepath.Dir(execPath)
 		candidates = append(candidates,
 			filepath.Join(execDir, "web", "dist"),
 			filepath.Join(execDir, "dist"),
 		)
 	}
+
+	// 3. Standard Linux /opt installation path
+	candidates = append(candidates, "/opt/downforge/web/dist")
 
 	for _, c := range candidates {
 		if fi, err := os.Stat(c); err == nil && fi.IsDir() {

@@ -1,4 +1,4 @@
-.PHONY: all build build-backend build-frontend run clean test
+.PHONY: all build build-backend build-frontend run clean test deb
 
 APP_NAME = downforge
 BUILD_DIR = .
@@ -21,7 +21,7 @@ build-backend:
 # Run the complete application
 run: build
 	@echo "🚀 Starting DownForge..."
-	./$(APP_NAME) -port 8080
+	./$(APP_NAME) -port 27490
 
 # Run backend with live Vite dev server in parallel
 dev:
@@ -32,7 +32,11 @@ dev:
 clean:
 	@echo "🧹 Cleaning artifacts..."
 	rm -f $(BUILD_DIR)/$(APP_NAME)
-	rm -rf web/dist
+	rm -rf web/dist dist
+
+deb:
+	@echo "📦 Building Debian (.deb) package..."
+	./scripts/build-deb.sh
 
 test:
 	@echo "🧪 Running backend tests..."

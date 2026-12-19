@@ -2,7 +2,7 @@ const DEFAULT_SETTINGS = {
   enabled: true,
   interceptHttp: true,
   interceptTorrent: true,
-  serverUrl: 'http://localhost:8080',
+  serverUrl: 'http://localhost:27490',
   openNewTab: true,
   fallbackToBrowser: true,
 };
