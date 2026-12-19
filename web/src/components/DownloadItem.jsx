@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Globe,
   Flame,
@@ -12,8 +12,13 @@ import {
   ArrowDown,
   ArrowUp,
   Clock,
+  Calendar,
+  Radio,
+  Copy,
+  Check,
+  FileDown,
 } from 'lucide-react';
-import { formatBytes, formatSpeed, formatETA } from '../services/api';
+import { api, formatBytes, formatSpeed, formatETA, formatDate } from '../services/api';
 
 export function DownloadItem({
   item,
@@ -22,10 +27,39 @@ export function DownloadItem({
   onDelete,
   onOpenFolder,
 }) {
+  const [copiedMagnet, setCopiedMagnet] = useState(false);
+
   const isDownloading = item.status === 'downloading';
+  const isSeeding = item.status === 'seeding';
   const isCompleted = item.status === 'completed';
   const isPaused = item.status === 'paused';
   const isError = item.status === 'error';
+
+  const createdDate = formatDate(item.created_at);
+  const completedDate = formatDate(item.completed_at);
+  const displayDate = (isCompleted || isSeeding) && completedDate ? completedDate : createdDate;
+  const dateTooltip =
+    (isCompleted || isSeeding) && completedDate && createdDate
+      ? `Started: ${createdDate} • Completed: ${completedDate}`
+      : createdDate
+      ? `Started: ${createdDate}`
+      : '';
+
+  const handleCopyMagnet = async () => {
+    if (!item.magnet_uri) return;
+    try {
+      await navigator.clipboard.writeText(item.magnet_uri);
+    } catch {
+      const area = document.createElement('textarea');
+      area.value = item.magnet_uri;
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    setCopiedMagnet(true);
+    setTimeout(() => setCopiedMagnet(false), 2000);
+  };
 
   return (
     <div className="bg-slate-900/60 border border-slate-800/80 hover:border-slate-700 rounded-xl p-4 transition-all group">
@@ -77,6 +111,12 @@ export function DownloadItem({
                 Downloading
               </span>
             )}
+            {isSeeding && (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                <Radio className="w-3.5 h-3.5 animate-pulse" />
+                Seeding
+              </span>
+            )}
             {isCompleted && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20">
                 <CheckCircle className="w-3.5 h-3.5" />
@@ -102,24 +142,53 @@ export function DownloadItem({
 
           {/* Action buttons */}
           <div className="flex items-center gap-1.5">
-            {isDownloading && (
+            {(isDownloading || isSeeding) && (
               <button
                 onClick={() => onPause(item.id)}
-                title="Pause"
+                title={isSeeding ? 'Pause Seeding' : 'Pause'}
                 className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition-colors"
               >
                 <Pause className="w-4 h-4" />
               </button>
             )}
 
-            {(isPaused || isError) && (
+            {(isPaused || isError || (isCompleted && item.type === 'torrent')) && (
               <button
                 onClick={() => onResume(item.id)}
-                title="Resume"
+                title={
+                  isCompleted && item.type === 'torrent'
+                    ? 'Start Seeding'
+                    : 'Resume'
+                }
                 className="p-1.5 text-slate-400 hover:text-emerald-400 hover:bg-slate-800 rounded-lg transition-colors"
               >
                 <Play className="w-4 h-4 fill-current" />
               </button>
+            )}
+
+            {item.type === 'torrent' && item.magnet_uri && (
+              <button
+                onClick={handleCopyMagnet}
+                title={copiedMagnet ? 'Magnet Link Copied!' : 'Copy Magnet Link to Share'}
+                className="p-1.5 text-slate-400 hover:text-purple-400 hover:bg-slate-800 rounded-lg transition-colors"
+              >
+                {copiedMagnet ? (
+                  <Check className="w-4 h-4 text-emerald-400" />
+                ) : (
+                  <Copy className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            {item.type === 'torrent' && item.has_torrent_file && (
+              <a
+                href={api.getTorrentDownloadUrl(item.id)}
+                download
+                title="Download .torrent File to Share"
+                className="p-1.5 text-slate-400 hover:text-purple-400 hover:bg-slate-800 rounded-lg transition-colors"
+              >
+                <FileDown className="w-4 h-4" />
+              </a>
             )}
 
             <button
@@ -145,7 +214,9 @@ export function DownloadItem({
       <div className="w-full bg-slate-950/70 h-2 rounded-full overflow-hidden border border-slate-800/80 mb-2.5">
         <div
           className={`h-full transition-all duration-300 rounded-full ${
-            isCompleted
+            isSeeding
+              ? 'bg-gradient-to-r from-purple-500 to-teal-400'
+              : isCompleted
               ? 'bg-gradient-to-r from-sky-500 to-teal-400'
               : isError
               ? 'bg-rose-500'
@@ -159,7 +230,7 @@ export function DownloadItem({
 
       {/* Metrics Footer */}
       <div className="flex flex-wrap items-center justify-between gap-y-1.5 text-xs text-slate-400 font-mono">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {/* Downloaded / Total */}
           <span>
             {formatBytes(item.downloaded_bytes)}
@@ -171,6 +242,13 @@ export function DownloadItem({
             {item.progress?.toFixed(1) || '0.0'}%
           </span>
 
+          {/* Uploaded bytes for torrents */}
+          {item.type === 'torrent' && item.uploaded_bytes > 0 && (
+            <span className="text-teal-400/90">
+              Up: {formatBytes(item.uploaded_bytes)}
+            </span>
+          )}
+
           {/* Torrent Peers */}
           {item.type === 'torrent' && (
             <span className="flex items-center gap-1 text-slate-400 font-sans">
@@ -180,7 +258,7 @@ export function DownloadItem({
           )}
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           {/* Speeds */}
           {isDownloading && (
             <>
@@ -206,9 +284,27 @@ export function DownloadItem({
             </>
           )}
 
+          {isSeeding && (
+            <span className="flex items-center gap-1 text-teal-400">
+              <ArrowUp className="w-3.5 h-3.5" />
+              {formatSpeed(item.upload_speed)}
+            </span>
+          )}
+
           {isError && (
             <span className="text-rose-400 truncate max-w-xs" title={item.error_message}>
               {item.error_message}
+            </span>
+          )}
+
+          {/* Download Date */}
+          {displayDate && (
+            <span
+              className="flex items-center gap-1 text-slate-400 font-sans"
+              title={dateTooltip}
+            >
+              <Calendar className="w-3.5 h-3.5 text-slate-500" />
+              <span>{displayDate}</span>
             </span>
           )}
         </div>

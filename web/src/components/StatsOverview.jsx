@@ -7,7 +7,10 @@ export function StatsOverview({ stats }) {
     {
       label: 'Active Downloads',
       value: stats?.active_downloads || 0,
-      subtext: `${stats?.total_downloads || 0} total tasks`,
+      subtext:
+        stats?.seeding_downloads > 0
+          ? `${stats.seeding_downloads} seeding • ${stats?.total_downloads || 0} total`
+          : `${stats?.total_downloads || 0} total tasks`,
       icon: DownloadCloud,
       color: 'emerald',
       textColor: 'text-emerald-400',

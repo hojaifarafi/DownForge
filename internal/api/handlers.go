@@ -2,12 +2,15 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
 
@@ -19,6 +22,7 @@ import (
 type Handler struct {
 	manager *downloader.Manager
 	cfg     *config.Config
+	cfgMu   sync.RWMutex
 	wsHub   *WSHub
 }
 
@@ -29,6 +33,35 @@ func NewHandler(manager *downloader.Manager, cfg *config.Config, wsHub *WSHub) *
 		cfg:     cfg,
 		wsHub:   wsHub,
 	}
+}
+
+func (h *Handler) getDefaultDownloadDir() string {
+	h.cfgMu.RLock()
+	defer h.cfgMu.RUnlock()
+	return h.cfg.DownloadDir
+}
+
+func (h *Handler) saveLastDownloadDir(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	if absDir, err := filepath.Abs(dir); err == nil {
+		dir = absDir
+	} else {
+		dir = filepath.Clean(dir)
+	}
+
+	h.cfgMu.Lock()
+	defer h.cfgMu.Unlock()
+
+	if h.cfg.DownloadDir == dir {
+		return
+	}
+
+	h.cfg.DownloadDir = dir
+	_ = os.MkdirAll(dir, 0755)
+	_ = config.SaveConfig(h.cfg)
 }
 
 // JSON writes a JSON response
@@ -93,9 +126,9 @@ func (h *Handler) AddDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		saveDir := r.FormValue("save_dir")
+		saveDir := strings.TrimSpace(r.FormValue("save_dir"))
 		if saveDir == "" {
-			saveDir = h.cfg.DownloadDir
+			saveDir = h.getDefaultDownloadDir()
 		}
 
 		snap, err := h.manager.AddTorrentFile(fileBytes, header.Filename, saveDir)
@@ -104,6 +137,7 @@ func (h *Handler) AddDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		h.saveLastDownloadDir(saveDir)
 		writeJSON(w, http.StatusCreated, snap)
 		return
 	}
@@ -121,9 +155,9 @@ func (h *Handler) AddDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	saveDir := req.SaveDir
+	saveDir := strings.TrimSpace(req.SaveDir)
 	if saveDir == "" {
-		saveDir = h.cfg.DownloadDir
+		saveDir = h.getDefaultDownloadDir()
 	}
 
 	// Auto-detect type if not provided
@@ -149,6 +183,7 @@ func (h *Handler) AddDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.saveLastDownloadDir(saveDir)
 	writeJSON(w, http.StatusCreated, snap)
 }
 
@@ -193,7 +228,10 @@ func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
 
 // GetSettings handles GET /api/settings
 func (h *Handler) GetSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.cfg)
+	h.cfgMu.RLock()
+	cfgCopy := *h.cfg
+	h.cfgMu.RUnlock()
+	writeJSON(w, http.StatusOK, cfgCopy)
 }
 
 // UpdateSettings handles PUT /api/settings
@@ -204,8 +242,10 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if newCfg.DownloadDir != "" {
-		h.cfg.DownloadDir = newCfg.DownloadDir
+	h.cfgMu.Lock()
+	if strings.TrimSpace(newCfg.DownloadDir) != "" {
+		h.cfg.DownloadDir = filepath.Clean(strings.TrimSpace(newCfg.DownloadDir))
+		_ = os.MkdirAll(h.cfg.DownloadDir, 0755)
 	}
 	if newCfg.MaxConcurrent > 0 {
 		h.cfg.MaxConcurrent = newCfg.MaxConcurrent
@@ -215,15 +255,72 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	h.cfg.EnableDHT = newCfg.EnableDHT
 	h.cfg.EnablePEX = newCfg.EnablePEX
+	h.cfg.EnableSeeding = newCfg.EnableSeeding
+	h.cfg.DisableUpload = newCfg.DisableUpload
+	if newCfg.UploadRateLimit < 0 {
+		newCfg.UploadRateLimit = 0
+	}
+	if newCfg.DownloadRateLimit < 0 {
+		newCfg.DownloadRateLimit = 0
+	}
 	h.cfg.UploadRateLimit = newCfg.UploadRateLimit
 	h.cfg.DownloadRateLimit = newCfg.DownloadRateLimit
 
-	if err := config.SaveConfig(h.cfg); err != nil {
+	err := config.SaveConfig(h.cfg)
+	cfgCopy := *h.cfg
+	h.cfgMu.Unlock()
+
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save config")
 		return
 	}
 
-	writeJSON(w, http.StatusOK, h.cfg)
+	h.manager.ApplyConfig(&cfgCopy)
+	writeJSON(w, http.StatusOK, cfgCopy)
+}
+
+// CreateTorrent handles POST /api/torrents/create
+func (h *Handler) CreateTorrent(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path     string   `json:"path"`
+		Trackers []string `json:"trackers,omitempty"`
+		Comment  string   `json:"comment,omitempty"`
+		Private  bool     `json:"private,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+
+	req.Path = strings.TrimSpace(req.Path)
+	if req.Path == "" {
+		writeError(w, http.StatusBadRequest, "path cannot be empty")
+		return
+	}
+
+	result, err := h.manager.CreateAndShareTorrent(req.Path, req.Trackers, req.Comment, req.Private)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, result)
+}
+
+// DownloadTorrentFile handles GET /api/downloads/{id}/torrent
+func (h *Handler) DownloadTorrentFile(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	data, filename, err := h.manager.GetTorrentFile(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	safeName := strings.ReplaceAll(filepath.Base(filename), `"`, "")
+	w.Header().Set("Content-Type", "application/x-bittorrent")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 // OpenFolder handles POST /api/open-folder
@@ -235,7 +332,7 @@ func (h *Handler) OpenFolder(w http.ResponseWriter, r *http.Request) {
 
 	target := req.Path
 	if target == "" {
-		target = h.cfg.DownloadDir
+		target = h.getDefaultDownloadDir()
 	}
 
 	dir := target

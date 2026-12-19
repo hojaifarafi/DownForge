@@ -21,6 +21,14 @@ import (
 // BroadcastFunc is invoked when an event or progress update should be sent over WebSocket
 type BroadcastFunc func(event string, payload any)
 
+// ShareTorrentResult is returned when creating a shareable torrent from a local file/folder
+type ShareTorrentResult struct {
+	Download           *Snapshot `json:"download"`
+	MagnetURI          string    `json:"magnet_uri"`
+	InfoHash           string    `json:"info_hash"`
+	TorrentDownloadURL string    `json:"torrent_download_url"`
+}
+
 // Manager coordinates HTTP and Torrent downloads with the database
 type Manager struct {
 	cfg           *config.Config
@@ -57,6 +65,69 @@ func NewManager(cfg *config.Config, repo *db.Repository) (*Manager, error) {
 	return m, nil
 }
 
+func (m *Manager) torrentsDir() string {
+	dir := filepath.Join(filepath.Dir(m.cfg.DBPath), "torrents")
+	_ = os.MkdirAll(dir, 0755)
+	return dir
+}
+
+func (m *Manager) torrentFilePath(id string) string {
+	return filepath.Join(m.torrentsDir(), id+".torrent")
+}
+
+func (m *Manager) hasSavedTorrentFile(id string) bool {
+	if _, err := os.Stat(m.torrentFilePath(id)); err == nil {
+		return true
+	}
+	return false
+}
+
+func (m *Manager) saveTorrentFileBytes(id string, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	_ = os.WriteFile(m.torrentFilePath(id), data, 0644)
+}
+
+func (m *Manager) shouldSeed() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.cfg.EnableSeeding && !m.cfg.DisableUpload
+}
+
+// ApplyConfig applies updated runtime configuration (rate limits, seeding, no-upload) without restart
+func (m *Manager) ApplyConfig(cfg *config.Config) {
+	m.mu.Lock()
+	m.cfg = cfg
+	seedingEnabled := cfg.EnableSeeding && !cfg.DisableUpload
+	m.mu.Unlock()
+
+	if m.torrentEngine != nil {
+		m.torrentEngine.ApplyConfig(cfg)
+	}
+
+	// Update DB status for tasks that were seeding if seeding/uploading was disabled
+	items, err := m.repo.ListDownloads()
+	if err != nil {
+		return
+	}
+	for _, item := range items {
+		if item.Type != db.TypeTorrent {
+			continue
+		}
+		if item.Status == db.StatusSeeding && !seedingEnabled {
+			_ = m.repo.UpdateStatus(item.ID, db.StatusCompleted, "")
+		} else if item.Status == db.StatusCompleted && seedingEnabled {
+			m.mu.RLock()
+			_, active := m.torrentTasks[item.ID]
+			m.mu.RUnlock()
+			if active {
+				_ = m.repo.UpdateStatus(item.ID, db.StatusSeeding, "")
+			}
+		}
+	}
+}
+
 // RegisterBroadcaster adds a callback for realtime WebSocket broadcasts
 func (m *Manager) RegisterBroadcaster(fn BroadcastFunc) {
 	m.bMu.Lock()
@@ -74,17 +145,75 @@ func (m *Manager) broadcast(event string, payload any) {
 
 // Start begins the manager background loops (periodic ticker to persist and broadcast progress)
 func (m *Manager) Start() {
-	// Restore unfinished downloads: mark previously "downloading" items as "paused"
+	// Restore downloads from previous session:
+	// - previously "downloading" items become "paused"
+	// - previously "seeding" torrents resume seeding automatically if seeding is enabled
 	items, err := m.repo.ListDownloads()
 	if err == nil {
 		for _, item := range items {
 			if item.Status == db.StatusDownloading {
 				_ = m.repo.UpdateStatus(item.ID, db.StatusPaused, "")
+			} else if item.Status == db.StatusSeeding && item.Type == db.TypeTorrent {
+				if m.shouldSeed() {
+					m.restoreSeedingTask(item)
+				} else {
+					_ = m.repo.UpdateStatus(item.ID, db.StatusCompleted, "")
+				}
 			}
 		}
 	}
 
 	go m.tickerLoop()
+}
+
+func (m *Manager) restoreSeedingTask(item *db.DownloadItem) {
+	if _, err := os.Stat(item.SavePath); err != nil {
+		_ = m.repo.UpdateStatus(item.ID, db.StatusCompleted, "")
+		return
+	}
+	saveDir := filepath.Dir(item.SavePath)
+
+	if torrentBytes, err := os.ReadFile(m.torrentFilePath(item.ID)); err == nil && len(torrentBytes) > 0 {
+		task, addErr := m.torrentEngine.AddSeedTorrent(
+			item.ID,
+			torrentBytes,
+			saveDir,
+			nil,
+			nil,
+			nil,
+			func(err error) {
+				_ = m.repo.UpdateStatus(item.ID, db.StatusError, err.Error())
+			},
+		)
+		if addErr == nil {
+			m.mu.Lock()
+			m.torrentTasks[item.ID] = task
+			m.mu.Unlock()
+			return
+		}
+	}
+
+	if strings.HasPrefix(strings.ToLower(item.Source), "magnet:") {
+		task, addErr := m.torrentEngine.AddMagnet(
+			item.ID,
+			item.Source,
+			saveDir,
+			nil,
+			nil,
+			nil,
+			func(err error) {
+				_ = m.repo.UpdateStatus(item.ID, db.StatusError, err.Error())
+			},
+		)
+		if addErr == nil {
+			m.mu.Lock()
+			m.torrentTasks[item.ID] = task
+			m.mu.Unlock()
+			return
+		}
+	}
+
+	_ = m.repo.UpdateStatus(item.ID, db.StatusCompleted, "")
 }
 
 // Stop gracefully stops the manager and engines
@@ -165,6 +294,7 @@ func (m *Manager) AddHTTP(url string, customName string, saveDir string) (*Snaps
 		},
 		OnComplete: func(finalPath string, totalBytes int64) {
 			_ = m.repo.UpdateDetails(id, filepath.Base(finalPath), finalPath, totalBytes, "")
+			_ = m.repo.UpdateProgress(id, totalBytes, totalBytes, db.StatusCompleted)
 			_ = m.repo.UpdateStatus(id, db.StatusCompleted, "")
 			m.mu.Lock()
 			delete(m.httpTasks, id)
@@ -193,10 +323,26 @@ func (m *Manager) AddHTTP(url string, customName string, saveDir string) (*Snaps
 	return m.GetSnapshot(id)
 }
 
+func (m *Manager) handleTorrentComplete(id string, totalBytes int64) {
+	finalStatus := db.StatusCompleted
+	eventName := "completed"
+	if m.shouldSeed() {
+		finalStatus = db.StatusSeeding
+		eventName = "seeding"
+	}
+
+	_ = m.repo.UpdateProgress(id, totalBytes, totalBytes, finalStatus)
+	_ = m.repo.UpdateStatus(id, finalStatus, "")
+	m.broadcast(eventName, id)
+}
+
 // AddMagnet initiates a Torrent download via magnet URI
 func (m *Manager) AddMagnet(magnetURI string, saveDir string) (*Snapshot, error) {
 	if magnetURI == "" {
 		return nil, errors.New("magnet URI cannot be empty")
+	}
+	if err := downTorrent.ValidateMagnet(magnetURI); err != nil {
+		return nil, err
 	}
 
 	if saveDir == "" {
@@ -230,14 +376,17 @@ func (m *Manager) AddMagnet(magnetURI string, saveDir string) (*Snapshot, error)
 			meta := downTorrent.SerializeFiles(files)
 			finalPath := filepath.Join(saveDir, tName)
 			_ = m.repo.UpdateDetails(id, tName, finalPath, totalBytes, meta)
+			// Persist resolved metainfo as .torrent so user can export/share or resume cleanly
+			if rawBytes, _, expErr := m.torrentEngine.ExportMetainfo(id); expErr == nil {
+				m.saveTorrentFileBytes(id, rawBytes)
+			}
 			m.broadcast("metadata_resolved", id)
 		},
 		func(downloaded, total, dSpeed, uSpeed int64, peers int) {
 			// Real-time progress updates handled by ticker
 		},
 		func(totalBytes int64) {
-			_ = m.repo.UpdateStatus(id, db.StatusCompleted, "")
-			m.broadcast("completed", id)
+			m.handleTorrentComplete(id, totalBytes)
 		},
 		func(err error) {
 			_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
@@ -245,7 +394,7 @@ func (m *Manager) AddMagnet(magnetURI string, saveDir string) (*Snapshot, error)
 		},
 	)
 	if err != nil {
-		_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
+		_ = m.repo.DeleteDownload(id)
 		return nil, err
 	}
 
@@ -261,6 +410,9 @@ func (m *Manager) AddMagnet(magnetURI string, saveDir string) (*Snapshot, error)
 func (m *Manager) AddTorrentFile(fileBytes []byte, filename string, saveDir string) (*Snapshot, error) {
 	if len(fileBytes) == 0 {
 		return nil, errors.New("torrent file data is empty")
+	}
+	if err := downTorrent.ValidateTorrentFile(fileBytes); err != nil {
+		return nil, err
 	}
 
 	if saveDir == "" {
@@ -289,6 +441,8 @@ func (m *Manager) AddTorrentFile(fileBytes []byte, filename string, saveDir stri
 		return nil, fmt.Errorf("failed to save torrent to database: %w", err)
 	}
 
+	m.saveTorrentFileBytes(id, fileBytes)
+
 	task, err := m.torrentEngine.AddTorrentFile(
 		id,
 		fileBytes,
@@ -301,8 +455,7 @@ func (m *Manager) AddTorrentFile(fileBytes []byte, filename string, saveDir stri
 		},
 		func(downloaded, total, dSpeed, uSpeed int64, peers int) {},
 		func(totalBytes int64) {
-			_ = m.repo.UpdateStatus(id, db.StatusCompleted, "")
-			m.broadcast("completed", id)
+			m.handleTorrentComplete(id, totalBytes)
 		},
 		func(err error) {
 			_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
@@ -310,7 +463,8 @@ func (m *Manager) AddTorrentFile(fileBytes []byte, filename string, saveDir stri
 		},
 	)
 	if err != nil {
-		_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
+		_ = os.Remove(m.torrentFilePath(id))
+		_ = m.repo.DeleteDownload(id)
 		return nil, err
 	}
 
@@ -322,7 +476,118 @@ func (m *Manager) AddTorrentFile(fileBytes []byte, filename string, saveDir stri
 	return m.GetSnapshot(id)
 }
 
-// Pause pauses an active download
+// CreateAndShareTorrent creates a .torrent and magnet URI from a local file/folder and begins seeding it
+func (m *Manager) CreateAndShareTorrent(targetPath string, trackers []string, comment string, private bool) (*ShareTorrentResult, error) {
+	created, err := downTorrent.CreateTorrent(targetPath, trackers, comment, private)
+	if err != nil {
+		return nil, err
+	}
+
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return nil, err
+	}
+	parentDir := filepath.Dir(absTarget)
+
+	id := uuid.New().String()
+	initialStatus := db.StatusSeeding
+	if !m.shouldSeed() {
+		initialStatus = db.StatusPaused
+	}
+
+	item := &db.DownloadItem{
+		ID:              id,
+		Name:            created.Name,
+		Type:            db.TypeTorrent,
+		Source:          created.MagnetURI,
+		SavePath:        absTarget,
+		TotalBytes:      created.TotalBytes,
+		DownloadedBytes: created.TotalBytes,
+		Status:          initialStatus,
+		Metadata:        downTorrent.SerializeFiles(created.Files),
+	}
+
+	if err := m.repo.CreateDownload(item); err != nil {
+		return nil, fmt.Errorf("failed to store shared torrent: %w", err)
+	}
+	_ = m.repo.UpdateStatus(id, initialStatus, "")
+
+	m.saveTorrentFileBytes(id, created.Bytes)
+
+	task, err := m.torrentEngine.AddSeedTorrent(
+		id,
+		created.Bytes,
+		parentDir,
+		nil,
+		nil,
+		nil,
+		func(err error) {
+			_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
+			m.broadcast("error", map[string]string{"id": id, "error": err.Error()})
+		},
+	)
+	if err != nil {
+		_ = os.Remove(m.torrentFilePath(id))
+		_ = m.repo.DeleteDownload(id)
+		return nil, err
+	}
+
+	if initialStatus == db.StatusPaused {
+		task.Pause()
+	}
+
+	m.mu.Lock()
+	m.torrentTasks[id] = task
+	m.mu.Unlock()
+
+	m.broadcast("added", id)
+	snap, err := m.GetSnapshot(id)
+	if err != nil {
+		return nil, err
+	}
+
+	return &ShareTorrentResult{
+		Download:           snap,
+		MagnetURI:          created.MagnetURI,
+		InfoHash:           created.InfoHash,
+		TorrentDownloadURL: fmt.Sprintf("/api/downloads/%s/torrent", id),
+	}, nil
+}
+
+// GetTorrentFile returns the .torrent metainfo bytes and filename for sharing/downloading
+func (m *Manager) GetTorrentFile(id string) ([]byte, string, error) {
+	item, err := m.repo.GetDownload(id)
+	if err != nil || item == nil {
+		return nil, "", errors.New("download not found")
+	}
+	if item.Type != db.TypeTorrent {
+		return nil, "", errors.New("download is not a torrent")
+	}
+
+	fileName := item.Name
+	if fileName == "" {
+		fileName = id
+	}
+	if !strings.HasSuffix(strings.ToLower(fileName), ".torrent") {
+		fileName += ".torrent"
+	}
+
+	if data, err := os.ReadFile(m.torrentFilePath(id)); err == nil && len(data) > 0 {
+		return data, fileName, nil
+	}
+
+	data, liveName, err := m.torrentEngine.ExportMetainfo(id)
+	if err != nil {
+		return nil, "", errors.New("torrent metadata file is not available yet")
+	}
+	m.saveTorrentFileBytes(id, data)
+	if liveName != "" {
+		fileName = liveName + ".torrent"
+	}
+	return data, fileName, nil
+}
+
+// Pause pauses an active download or seeding torrent
 func (m *Manager) Pause(id string) error {
 	m.mu.Lock()
 	httpTask, hasHttp := m.httpTasks[id]
@@ -330,7 +595,11 @@ func (m *Manager) Pause(id string) error {
 	m.mu.Unlock()
 
 	if hasHttp && httpTask != nil {
+		dl, total, _ := httpTask.GetStats()
 		httpTask.Pause()
+		if dl > 0 || total > 0 {
+			_ = m.repo.UpdateProgress(id, dl, total, db.StatusPaused)
+		}
 		m.mu.Lock()
 		delete(m.httpTasks, id)
 		m.mu.Unlock()
@@ -345,15 +614,15 @@ func (m *Manager) Pause(id string) error {
 	return err
 }
 
-// Resume resumes a paused download
+// Resume resumes a paused/completed download or starts seeding a completed torrent
 func (m *Manager) Resume(id string) error {
 	item, err := m.repo.GetDownload(id)
 	if err != nil || item == nil {
 		return fmt.Errorf("download not found: %s", id)
 	}
 
-	if item.Status == db.StatusDownloading {
-		return nil // already downloading
+	if item.Status == db.StatusDownloading || item.Status == db.StatusSeeding {
+		return nil
 	}
 
 	if item.Type == db.TypeHTTP {
@@ -364,6 +633,7 @@ func (m *Manager) Resume(id string) error {
 			CustomName: filepath.Base(item.SavePath),
 			OnComplete: func(finalPath string, totalBytes int64) {
 				_ = m.repo.UpdateDetails(id, filepath.Base(finalPath), finalPath, totalBytes, "")
+				_ = m.repo.UpdateProgress(id, totalBytes, totalBytes, db.StatusCompleted)
 				_ = m.repo.UpdateStatus(id, db.StatusCompleted, "")
 				m.mu.Lock()
 				delete(m.httpTasks, id)
@@ -387,7 +657,22 @@ func (m *Manager) Resume(id string) error {
 			_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
 			return err
 		}
-	} else if item.Type == db.TypeTorrent {
+
+		err = m.repo.UpdateStatus(id, db.StatusDownloading, "")
+		m.broadcast("resumed", id)
+		return err
+	}
+
+	if item.Type == db.TypeTorrent {
+		alreadyCompleted := item.TotalBytes > 0 && item.DownloadedBytes >= item.TotalBytes
+		targetStatus := db.StatusDownloading
+		if alreadyCompleted {
+			if !m.shouldSeed() {
+				return errors.New("seeding is disabled in settings (enable seeding and turn off no-upload mode to seed)")
+			}
+			targetStatus = db.StatusSeeding
+		}
+
 		m.mu.RLock()
 		torrentTask := m.torrentTasks[id]
 		m.mu.RUnlock()
@@ -395,26 +680,62 @@ func (m *Manager) Resume(id string) error {
 		if torrentTask != nil {
 			torrentTask.Resume()
 		} else {
-			// Re-add to engine if not active
 			saveDir := filepath.Dir(item.SavePath)
-			newTask, err := m.torrentEngine.AddMagnet(
-				id,
-				item.Source,
-				saveDir,
-				func(tName string, totalBytes int64, files []downTorrent.FileInfo) {
-					meta := downTorrent.SerializeFiles(files)
-					_ = m.repo.UpdateDetails(id, tName, filepath.Join(saveDir, tName), totalBytes, meta)
-				},
-				func(downloaded, total, dSpeed, uSpeed int64, peers int) {},
-				func(totalBytes int64) {
-					_ = m.repo.UpdateStatus(id, db.StatusCompleted, "")
-					m.broadcast("completed", id)
-				},
-				func(err error) {
-					_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
-					m.broadcast("error", map[string]string{"id": id, "error": err.Error()})
-				},
-			)
+			var newTask *downTorrent.Task
+
+			if torrentBytes, readErr := os.ReadFile(m.torrentFilePath(id)); readErr == nil && len(torrentBytes) > 0 {
+				if alreadyCompleted {
+					newTask, err = m.torrentEngine.AddSeedTorrent(
+						id,
+						torrentBytes,
+						saveDir,
+						nil,
+						nil,
+						nil,
+						func(err error) {
+							_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
+							m.broadcast("error", map[string]string{"id": id, "error": err.Error()})
+						},
+					)
+				} else {
+					newTask, err = m.torrentEngine.AddTorrentFile(
+						id,
+						torrentBytes,
+						saveDir,
+						func(tName string, totalBytes int64, files []downTorrent.FileInfo) {
+							meta := downTorrent.SerializeFiles(files)
+							_ = m.repo.UpdateDetails(id, tName, filepath.Join(saveDir, tName), totalBytes, meta)
+						},
+						func(downloaded, total, dSpeed, uSpeed int64, peers int) {},
+						func(totalBytes int64) {
+							m.handleTorrentComplete(id, totalBytes)
+						},
+						func(err error) {
+							_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
+							m.broadcast("error", map[string]string{"id": id, "error": err.Error()})
+						},
+					)
+				}
+			} else {
+				newTask, err = m.torrentEngine.AddMagnet(
+					id,
+					item.Source,
+					saveDir,
+					func(tName string, totalBytes int64, files []downTorrent.FileInfo) {
+						meta := downTorrent.SerializeFiles(files)
+						_ = m.repo.UpdateDetails(id, tName, filepath.Join(saveDir, tName), totalBytes, meta)
+					},
+					func(downloaded, total, dSpeed, uSpeed int64, peers int) {},
+					func(totalBytes int64) {
+						m.handleTorrentComplete(id, totalBytes)
+					},
+					func(err error) {
+						_ = m.repo.UpdateStatus(id, db.StatusError, err.Error())
+						m.broadcast("error", map[string]string{"id": id, "error": err.Error()})
+					},
+				)
+			}
+
 			if err != nil {
 				return err
 			}
@@ -422,11 +743,13 @@ func (m *Manager) Resume(id string) error {
 			m.torrentTasks[id] = newTask
 			m.mu.Unlock()
 		}
+
+		err = m.repo.UpdateStatus(id, targetStatus, "")
+		m.broadcast("resumed", id)
+		return err
 	}
 
-	err = m.repo.UpdateStatus(id, db.StatusDownloading, "")
-	m.broadcast("resumed", id)
-	return err
+	return nil
 }
 
 // Delete removes a download and optionally deletes downloaded files
@@ -448,6 +771,9 @@ func (m *Manager) Delete(id string, deleteFiles bool) error {
 		m.torrentEngine.RemoveTask(id)
 	}
 
+	// Clean up saved .torrent metainfo file
+	_ = os.Remove(m.torrentFilePath(id))
+
 	item, _ := m.repo.GetDownload(id)
 
 	if deleteFiles && item != nil && item.SavePath != "" {
@@ -459,6 +785,40 @@ func (m *Manager) Delete(id string, deleteFiles bool) error {
 	err := m.repo.DeleteDownload(id)
 	m.broadcast("deleted", id)
 	return err
+}
+
+func (m *Manager) enrichTorrentSnapshot(snap *Snapshot, item *db.DownloadItem, torrentTask *downTorrent.Task) {
+	if strings.HasPrefix(strings.ToLower(item.Source), "magnet:") {
+		snap.MagnetURI = item.Source
+	} else if m.torrentEngine != nil {
+		if magnet := m.torrentEngine.GetMagnetURI(item.ID); magnet != "" {
+			snap.MagnetURI = magnet
+		}
+	}
+	snap.HasTorrentFile = m.hasSavedTorrentFile(item.ID)
+
+	if torrentTask != nil {
+		dl, total, ul, dSpeed, uSpeed, peers := torrentTask.GetStats()
+		if dl > 0 || item.Status != db.StatusSeeding {
+			snap.DownloadedBytes = dl
+		}
+		if total > 0 {
+			snap.TotalBytes = total
+		}
+		snap.UploadedBytes = ul
+		snap.DownloadSpeed = dSpeed
+		snap.UploadSpeed = uSpeed
+		snap.Peers = peers
+		if snap.Status == db.StatusSeeding {
+			snap.Progress = 100
+			snap.ETA = -1
+		} else {
+			snap.Progress = CalculateProgress(snap.DownloadedBytes, snap.TotalBytes)
+			snap.ETA = CalculateETA(snap.DownloadedBytes, snap.TotalBytes, dSpeed)
+		}
+	} else {
+		snap.Progress = CalculateProgress(snap.DownloadedBytes, snap.TotalBytes)
+	}
 }
 
 // GetSnapshot retrieves the snapshot for a given download
@@ -498,17 +858,8 @@ func (m *Manager) GetSnapshot(id string) (*Snapshot, error) {
 		snap.DownloadSpeed = speed
 		snap.Progress = CalculateProgress(snap.DownloadedBytes, snap.TotalBytes)
 		snap.ETA = CalculateETA(snap.DownloadedBytes, snap.TotalBytes, speed)
-	} else if torrentTask != nil {
-		dl, total, dSpeed, uSpeed, peers := torrentTask.GetStats()
-		snap.DownloadedBytes = dl
-		if total > 0 {
-			snap.TotalBytes = total
-		}
-		snap.DownloadSpeed = dSpeed
-		snap.UploadSpeed = uSpeed
-		snap.Peers = peers
-		snap.Progress = CalculateProgress(snap.DownloadedBytes, snap.TotalBytes)
-		snap.ETA = CalculateETA(snap.DownloadedBytes, snap.TotalBytes, dSpeed)
+	} else if item.Type == db.TypeTorrent {
+		m.enrichTorrentSnapshot(snap, item, torrentTask)
 	} else {
 		snap.Progress = CalculateProgress(snap.DownloadedBytes, snap.TotalBytes)
 	}
@@ -524,9 +875,17 @@ func (m *Manager) ListSnapshots() []*Snapshot {
 	}
 
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	httpMap := make(map[string]*downHttp.Task, len(m.httpTasks))
+	for k, v := range m.httpTasks {
+		httpMap[k] = v
+	}
+	torrentMap := make(map[string]*downTorrent.Task, len(m.torrentTasks))
+	for k, v := range m.torrentTasks {
+		torrentMap[k] = v
+	}
+	m.mu.RUnlock()
 
-	var list []*Snapshot
+	list := make([]*Snapshot, 0, len(items))
 	for _, item := range items {
 		snap := &Snapshot{
 			ID:              item.ID,
@@ -544,7 +903,7 @@ func (m *Manager) ListSnapshots() []*Snapshot {
 			ETA:             -1,
 		}
 
-		if httpTask, ok := m.httpTasks[item.ID]; ok && httpTask != nil {
+		if httpTask := httpMap[item.ID]; httpTask != nil {
 			dl, total, speed := httpTask.GetStats()
 			snap.DownloadedBytes = dl
 			if total > 0 {
@@ -553,17 +912,8 @@ func (m *Manager) ListSnapshots() []*Snapshot {
 			snap.DownloadSpeed = speed
 			snap.Progress = CalculateProgress(snap.DownloadedBytes, snap.TotalBytes)
 			snap.ETA = CalculateETA(snap.DownloadedBytes, snap.TotalBytes, speed)
-		} else if torrentTask, ok := m.torrentTasks[item.ID]; ok && torrentTask != nil {
-			dl, total, dSpeed, uSpeed, peers := torrentTask.GetStats()
-			snap.DownloadedBytes = dl
-			if total > 0 {
-				snap.TotalBytes = total
-			}
-			snap.DownloadSpeed = dSpeed
-			snap.UploadSpeed = uSpeed
-			snap.Peers = peers
-			snap.Progress = CalculateProgress(snap.DownloadedBytes, snap.TotalBytes)
-			snap.ETA = CalculateETA(snap.DownloadedBytes, snap.TotalBytes, dSpeed)
+		} else if item.Type == db.TypeTorrent {
+			m.enrichTorrentSnapshot(snap, item, torrentMap[item.ID])
 		} else {
 			snap.Progress = CalculateProgress(snap.DownloadedBytes, snap.TotalBytes)
 		}
@@ -585,6 +935,9 @@ func (m *Manager) CalculateStats(snapshots []*Snapshot) *db.GlobalStats {
 		case db.StatusDownloading:
 			stats.ActiveDownloads++
 			stats.TotalDownloadSpeed += s.DownloadSpeed
+			stats.TotalUploadSpeed += s.UploadSpeed
+		case db.StatusSeeding:
+			stats.SeedingDownloads++
 			stats.TotalUploadSpeed += s.UploadSpeed
 		case db.StatusCompleted:
 			stats.CompletedDownloads++

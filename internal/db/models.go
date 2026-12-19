@@ -18,6 +18,7 @@ type DownloadStatus string
 const (
 	StatusQueued      DownloadStatus = "queued"
 	StatusDownloading DownloadStatus = "downloading"
+	StatusSeeding     DownloadStatus = "seeding"
 	StatusPaused      DownloadStatus = "paused"
 	StatusCompleted   DownloadStatus = "completed"
 	StatusError       DownloadStatus = "error"
@@ -44,6 +45,7 @@ type DownloadItem struct {
 type GlobalStats struct {
 	TotalDownloads     int   `json:"total_downloads"`
 	ActiveDownloads    int   `json:"active_downloads"`
+	SeedingDownloads   int   `json:"seeding_downloads"`
 	CompletedDownloads int   `json:"completed_downloads"`
 	PausedDownloads    int   `json:"paused_downloads"`
 	FailedDownloads    int   `json:"failed_downloads"`

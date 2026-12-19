@@ -146,8 +146,8 @@ func (r *Repository) UpdateStatus(id string, status DownloadStatus, errMsg strin
 	var query string
 	now := time.Now()
 
-	if status == StatusCompleted {
-		query = `UPDATE downloads SET status = ?, error_message = ?, updated_at = ?, completed_at = ? WHERE id = ?`
+	if status == StatusCompleted || status == StatusSeeding {
+		query = `UPDATE downloads SET status = ?, error_message = ?, updated_at = ?, completed_at = COALESCE(completed_at, ?) WHERE id = ?`
 		_, err := r.db.Exec(query, status, errMsg, now, now, id)
 		return err
 	}

@@ -24,7 +24,7 @@ type Task struct {
 	SaveDir         string
 	CustomName      string
 	SavePath        string
-	TotalBytes      int64
+	TotalBytes      atomic.Int64
 	DownloadedBytes atomic.Int64
 	CurrentSpeed    atomic.Int64 // bytes per second
 	CancelFunc      context.CancelFunc
@@ -90,7 +90,7 @@ func (t *Task) Pause() {
 
 // GetStats returns current progress figures
 func (t *Task) GetStats() (downloaded int64, total int64, speed int64) {
-	return t.DownloadedBytes.Load(), t.TotalBytes, t.CurrentSpeed.Load()
+	return t.DownloadedBytes.Load(), t.TotalBytes.Load(), t.CurrentSpeed.Load()
 }
 
 func (t *Task) run(ctx context.Context) {
@@ -113,11 +113,15 @@ func (t *Task) run(ctx context.Context) {
 
 	if err == nil {
 		defer resp.Body.Close()
-		totalLength = resp.ContentLength
-		if resp.Header.Get("Accept-Ranges") == "bytes" {
-			acceptsRanges = true
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			totalLength = resp.ContentLength
+			if resp.Header.Get("Accept-Ranges") == "bytes" {
+				acceptsRanges = true
+			}
+			filename = extractFilename(resp.Header.Get("Content-Disposition"), t.URL)
+		} else {
+			filename = extractFilename("", t.URL)
 		}
-		filename = extractFilename(resp.Header.Get("Content-Disposition"), t.URL)
 	} else {
 		// Fallback: If HEAD fails (some servers deny HEAD), try GET with Range
 		filename = extractFilename("", t.URL)
@@ -171,6 +175,11 @@ func (t *Task) run(ctx context.Context) {
 	}
 	defer getResp.Body.Close()
 
+	if getResp.StatusCode < 200 || getResp.StatusCode >= 300 {
+		t.handleError(fmt.Errorf("server returned HTTP %d %s", getResp.StatusCode, http.StatusText(getResp.StatusCode)))
+		return
+	}
+
 	if totalLength <= 0 {
 		if resuming && getResp.StatusCode == http.StatusPartialContent {
 			totalLength = existingBytes + getResp.ContentLength
@@ -178,7 +187,7 @@ func (t *Task) run(ctx context.Context) {
 			totalLength = getResp.ContentLength
 		}
 	}
-	t.TotalBytes = totalLength
+	t.TotalBytes.Store(totalLength)
 
 	var file *os.File
 	if resuming && getResp.StatusCode == http.StatusPartialContent {
@@ -229,7 +238,7 @@ func (t *Task) run(ctx context.Context) {
 					lastCheckTime = now
 
 					if t.onProgress != nil {
-						t.onProgress(current, t.TotalBytes, speed)
+						t.onProgress(current, t.TotalBytes.Load(), speed)
 					}
 				}
 			}
@@ -282,8 +291,8 @@ func (t *Task) run(ctx context.Context) {
 	t.mu.Unlock()
 
 	finalSize := t.DownloadedBytes.Load()
-	if t.TotalBytes <= 0 {
-		t.TotalBytes = finalSize
+	if t.TotalBytes.Load() <= 0 {
+		t.TotalBytes.Store(finalSize)
 	}
 
 	if t.onComplete != nil {

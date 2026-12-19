@@ -13,10 +13,13 @@ export function DownloadList({
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
 
+  const safeDownloads = Array.isArray(downloads) ? downloads : [];
+
   const filteredDownloads = useMemo(() => {
-    return downloads.filter((item) => {
+    return safeDownloads.filter((item) => {
       // Status & Type filter
       if (filter === 'downloading' && item.status !== 'downloading') return false;
+      if (filter === 'seeding' && item.status !== 'seeding') return false;
       if (filter === 'completed' && item.status !== 'completed') return false;
       if (filter === 'paused' && item.status !== 'paused') return false;
       if (filter === 'torrent' && item.type !== 'torrent') return false;
@@ -32,34 +35,39 @@ export function DownloadList({
 
       return true;
     });
-  }, [downloads, filter, search]);
+  }, [safeDownloads, filter, search]);
 
   const tabs = [
-    { id: 'all', label: 'All', count: downloads.length },
+    { id: 'all', label: 'All', count: safeDownloads.length },
     {
       id: 'downloading',
       label: 'Downloading',
-      count: downloads.filter((d) => d.status === 'downloading').length,
+      count: safeDownloads.filter((d) => d.status === 'downloading').length,
+    },
+    {
+      id: 'seeding',
+      label: 'Seeding',
+      count: safeDownloads.filter((d) => d.status === 'seeding').length,
     },
     {
       id: 'completed',
       label: 'Completed',
-      count: downloads.filter((d) => d.status === 'completed').length,
+      count: safeDownloads.filter((d) => d.status === 'completed').length,
     },
     {
       id: 'paused',
       label: 'Paused',
-      count: downloads.filter((d) => d.status === 'paused').length,
+      count: safeDownloads.filter((d) => d.status === 'paused').length,
     },
     {
       id: 'torrent',
       label: 'Torrents',
-      count: downloads.filter((d) => d.type === 'torrent').length,
+      count: safeDownloads.filter((d) => d.type === 'torrent').length,
     },
     {
       id: 'http',
       label: 'HTTP/S',
-      count: downloads.filter((d) => d.type === 'http').length,
+      count: safeDownloads.filter((d) => d.type === 'http').length,
     },
   ];
 

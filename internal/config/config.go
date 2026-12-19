@@ -17,8 +17,11 @@ type Config struct {
 	TorrentPort       int    `json:"torrent_port"`
 	EnableDHT         bool   `json:"enable_dht"`
 	EnablePEX         bool   `json:"enable_pex"`
+	EnableSeeding     bool   `json:"enable_seeding"`
+	DisableUpload     bool   `json:"disable_upload"`
 	UploadRateLimit   int    `json:"upload_rate_limit"`   // in KB/s, 0 for unlimited
 	DownloadRateLimit int    `json:"download_rate_limit"` // in KB/s, 0 for unlimited
+	ConfigPath        string `json:"-"`                   // Optional override path for saving config (e.g., in tests)
 }
 
 // getAppDir returns the directory for storing configuration and database
@@ -70,6 +73,8 @@ func DefaultConfig() *Config {
 		TorrentPort:       42070,
 		EnableDHT:         true,
 		EnablePEX:         true,
+		EnableSeeding:     true,
+		DisableUpload:     false,
 		UploadRateLimit:   0,
 		DownloadRateLimit: 0,
 	}
@@ -85,10 +90,12 @@ func ConfigFilePath() string {
 func LoadConfig() *Config {
 	cfg := DefaultConfig()
 	filePath := ConfigFilePath()
+	cfg.ConfigPath = filePath
 
 	data, err := os.ReadFile(filePath)
 	if err == nil {
 		_ = json.Unmarshal(data, cfg)
+		cfg.ConfigPath = filePath
 	} else {
 		_ = SaveConfig(cfg)
 	}
@@ -101,7 +108,10 @@ func LoadConfig() *Config {
 
 // SaveConfig saves configuration to the disk
 func SaveConfig(cfg *Config) error {
-	filePath := ConfigFilePath()
+	filePath := cfg.ConfigPath
+	if filePath == "" {
+		filePath = ConfigFilePath()
+	}
 	dir := filepath.Dir(filePath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err

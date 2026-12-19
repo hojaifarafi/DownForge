@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Zap,
   Plus,
+  Share2,
   Settings as SettingsIcon,
   ArrowDown,
   ArrowUp,
@@ -16,6 +17,7 @@ export function Navbar({
   isConnected,
   stats,
   onOpenAddModal,
+  onOpenShareModal,
   onOpenSettings,
   onOpenFolder,
   onRefresh,
@@ -107,6 +109,15 @@ export function Navbar({
             className="p-2 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors"
           >
             <SettingsIcon className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={onOpenShareModal}
+            title="Create & Share a Torrent"
+            className="flex items-center gap-2 bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 font-semibold px-3.5 py-2 rounded-lg text-sm transition-all"
+          >
+            <Share2 className="w-4 h-4" />
+            <span className="hidden sm:inline">Share Torrent</span>
           </button>
 
           <button

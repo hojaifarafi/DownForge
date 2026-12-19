@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DownForge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="DownForge" class="logo" />
+        <div>
+          <h1 class="title">DownForge</h1>
+          <p class="subtitle">Browser Interceptor</p>
+        </div>
+      </div>
+      <div id="statusBadge" class="status-badge status-checking">
+        <span class="status-dot"></span>
+        <span id="statusText">Checking...</span>
+      </div>
+    </header>
+
+    <!-- Live Stats Bar -->
+    <section id="statsCard" class="stats-card hidden">
+      <div class="stat-item">
+        <span class="stat-label">Active</span>
+        <span id="statActive" class="stat-value">0</span>
+      </div>
+      <div class="stat-divider"></div>
+      <div class="stat-item">
+        <span class="stat-label">Completed</span>
+        <span id="statCompleted" class="stat-value">0</span>
+      </div>
+      <div class="stat-divider"></div>
+      <div class="stat-item">
+        <span class="stat-label">Speed</span>
+        <span id="statSpeed" class="stat-value accent">0 B/s</span>
+      </div>
+    </section>
+
+    <!-- Master Toggle -->
+    <section class="card">
+      <label class="toggle-row master-row">
+        <div>
+          <div class="toggle-title">Intercept Downloads</div>
+          <div class="toggle-desc">Hand off browser downloads to DownForge</div>
+        </div>
+        <input type="checkbox" id="toggleEnabled" class="switch-input" />
+        <span class="switch-slider"></span>
+      </label>
+
+      <div class="sub-toggles" id="subToggles">
+        <label class="toggle-row">
+          <div>
+            <div class="toggle-title">HTTP / HTTPS Files</div>
+            <div class="toggle-desc">Intercept regular browser downloads</div>
+          </div>
+          <input type="checkbox" id="toggleHttp" class="switch-input" />
+          <span class="switch-slider"></span>
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <div class="toggle-title">Torrents &amp; Magnet Links</div>
+            <div class="toggle-desc">Intercept .torrent files and magnet: URIs</div>
+          </div>
+          <input type="checkbox" id="toggleTorrent" class="switch-input" />
+          <span class="switch-slider"></span>
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <div class="toggle-title">Open New Web UI Tab</div>
+            <div class="toggle-desc">Redirect to DownForge tab on handover</div>
+          </div>
+          <input type="checkbox" id="toggleOpenTab" class="switch-input" />
+          <span class="switch-slider"></span>
+        </label>
+
+        <label class="toggle-row">
+          <div>
+            <div class="toggle-title">Fallback to Chrome</div>
+            <div class="toggle-desc">Download in browser if server is offline</div>
+          </div>
+          <input type="checkbox" id="toggleFallback" class="switch-input" />
+          <span class="switch-slider"></span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Server URL Configuration -->
+    <section class="card">
+      <label for="serverUrlInput" class="field-label">DownForge Server URL</label>
+      <div class="input-group">
+        <input
+          type="url"
+          id="serverUrlInput"
+          placeholder="http://localhost:8080"
+          class="text-input"
+        />
+        <button type="button" id="saveUrlBtn" class="btn-secondary">Save</button>
+      </div>
+      <div id="saveMessage" class="save-msg hidden"></div>
+    </section>
+
+    <!-- Primary Action -->
+    <button type="button" id="openUiBtn" class="btn-primary">
+      Open DownForge Web UI
+    </button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

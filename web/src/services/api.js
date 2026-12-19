@@ -98,6 +98,64 @@ export const api = {
     });
     return res.json();
   },
+
+  // Folder Browser & Picker
+  async listFolders(path = '', showHidden = false, includeFiles = false) {
+    const params = new URLSearchParams();
+    if (path) params.set('path', path);
+    if (showHidden) params.set('showHidden', 'true');
+    if (includeFiles) params.set('includeFiles', 'true');
+    const query = params.toString();
+    const res = await fetch(`${API_BASE}/folders${query ? `?${query}` : ''}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to browse folders');
+    }
+    return res.json();
+  },
+
+  async createTorrent(payload) {
+    const res = await fetch(`${API_BASE}/torrents/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to create torrent');
+    }
+    return res.json();
+  },
+
+  getTorrentDownloadUrl(id) {
+    return `${API_BASE}/downloads/${encodeURIComponent(id)}/torrent`;
+  },
+
+  async createFolder(parentPath, name) {
+    const res = await fetch(`${API_BASE}/folders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parent_path: parentPath, name }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to create folder');
+    }
+    return res.json();
+  },
+
+  async selectNativeFolder(initialPath = '') {
+    const res = await fetch(`${API_BASE}/select-folder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initial_path: initialPath }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to open system folder dialog');
+    }
+    return data;
+  },
 };
 
 // Formatting utilities
@@ -126,4 +184,17 @@ export function formatETA(seconds) {
   if (h > 0) return `${h}h ${m}m`;
   if (m > 0) return `${m}m ${s}s`;
   return `${s}s`;
+}
+
+export function formatDate(dateStr) {
+  if (!dateStr) return '';
+  const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime()) || date.getFullYear() <= 1970) return '';
+  return new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
 }

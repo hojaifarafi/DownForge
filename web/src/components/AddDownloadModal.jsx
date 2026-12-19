@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
-import { X, Link2, FileUp, Globe, Flame, Loader2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Link2, FileUp, Globe, Flame, Loader2, Folder, FolderOpen } from 'lucide-react';
 import { api } from '../services/api';
+import { FolderPickerModal } from './FolderPickerModal';
 
 export function AddDownloadModal({ isOpen, onClose, onSuccess, defaultDir }) {
   const [tab, setTab] = useState('url'); // 'url' | 'torrent'
@@ -8,8 +9,22 @@ export function AddDownloadModal({ isOpen, onClose, onSuccess, defaultDir }) {
   const [name, setName] = useState('');
   const [saveDir, setSaveDir] = useState(defaultDir || '');
   const [torrentFile, setTorrentFile] = useState(null);
+  const [isFolderPickerOpen, setIsFolderPickerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (isOpen) {
+      setSaveDir(defaultDir || '');
+      setError('');
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen && !saveDir && defaultDir) {
+      setSaveDir(defaultDir);
+    }
+  }, [isOpen, defaultDir, saveDir]);
 
   if (!isOpen) return null;
 
@@ -186,15 +201,32 @@ export function AddDownloadModal({ isOpen, onClose, onSuccess, defaultDir }) {
 
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              Download Folder <span className="text-slate-500">(Leave blank for default)</span>
+              Download Folder
             </label>
-            <input
-              type="text"
-              placeholder={defaultDir || 'Default download folder'}
-              value={saveDir}
-              onChange={(e) => setSaveDir(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500/60"
-            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsFolderPickerOpen(true)}
+                title={saveDir || defaultDir || 'Choose download folder'}
+                className="flex-1 min-w-0 flex items-center gap-2.5 bg-slate-950 border border-slate-800 hover:border-slate-700 rounded-xl px-3.5 py-2.5 text-left transition-colors group"
+              >
+                <Folder className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="text-xs font-mono text-slate-200 truncate flex-1">
+                  {saveDir || defaultDir || 'Default download folder'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsFolderPickerOpen(true)}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-medium transition-colors shrink-0"
+              >
+                <FolderOpen className="w-4 h-4 text-emerald-400" />
+                <span>Select</span>
+              </button>
+            </div>
+            <p className="text-[10px] text-slate-500 mt-1.5">
+              Last selected folder is automatically saved as your default download folder.
+            </p>
           </div>
 
           {/* Footer Actions */}
@@ -218,6 +250,13 @@ export function AddDownloadModal({ isOpen, onClose, onSuccess, defaultDir }) {
           </div>
         </form>
       </div>
+
+      <FolderPickerModal
+        isOpen={isFolderPickerOpen}
+        initialPath={saveDir || defaultDir}
+        onSelect={(pickedPath) => setSaveDir(pickedPath)}
+        onClose={() => setIsFolderPickerOpen(false)}
+      />
     </div>
   );
 }

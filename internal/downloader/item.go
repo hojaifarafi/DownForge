@@ -15,6 +15,7 @@ type Snapshot struct {
 	SavePath        string          `json:"save_path"`
 	TotalBytes      int64           `json:"total_bytes"`
 	DownloadedBytes int64           `json:"downloaded_bytes"`
+	UploadedBytes   int64           `json:"uploaded_bytes,omitempty"`
 	Progress        float64         `json:"progress"`        // 0.00 to 100.00 %
 	DownloadSpeed   int64           `json:"download_speed"`  // bytes per second
 	UploadSpeed     int64           `json:"upload_speed"`    // bytes per second (torrents)
@@ -23,6 +24,8 @@ type Snapshot struct {
 	ErrorMessage    string          `json:"error_message,omitempty"`
 	Peers           int             `json:"peers,omitempty"` // For torrents
 	Seeds           int             `json:"seeds,omitempty"` // For torrents
+	MagnetURI       string          `json:"magnet_uri,omitempty"`
+	HasTorrentFile  bool            `json:"has_torrent_file,omitempty"`
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 	CompletedAt     *time.Time      `json:"completed_at,omitempty"`

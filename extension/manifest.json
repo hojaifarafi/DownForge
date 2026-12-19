@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "DownForge Download Interceptor",
+  "version": "1.0.0",
+  "description": "Intercepts HTTP/HTTPS, .torrent, and Magnet downloads in Chrome, hands them off to DownForge, and opens the DownForge Web UI.",
+  "permissions": [
+    "downloads",
+    "tabs",
+    "storage",
+    "contextMenus",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_title": "DownForge Download Interceptor",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

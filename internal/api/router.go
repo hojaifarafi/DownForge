@@ -21,9 +21,16 @@ func SetupRouter(h *Handler, wsHub *WSHub, staticDir string) *chi.Mux {
 	r.Use(middleware.Logger)
 	r.Use(middleware.Recoverer)
 
-	// Cross-Origin Resource Sharing (CORS) config for React dev & localhost access
+	// Cross-Origin Resource Sharing (CORS) config for React dev, localhost, and browser extensions
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   []string{"http://localhost:*", "http://127.0.0.1:*"},
+		AllowOriginFunc: func(r *http.Request, origin string) bool {
+			return strings.HasPrefix(origin, "http://localhost") ||
+				strings.HasPrefix(origin, "http://127.0.0.1") ||
+				strings.HasPrefix(origin, "https://localhost") ||
+				strings.HasPrefix(origin, "https://127.0.0.1") ||
+				strings.HasPrefix(origin, "chrome-extension://") ||
+				strings.HasPrefix(origin, "moz-extension://")
+		},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
 		ExposedHeaders:   []string{"Link"},
@@ -39,14 +46,19 @@ func SetupRouter(h *Handler, wsHub *WSHub, staticDir string) *chi.Mux {
 		api.Get("/downloads", h.ListDownloads)
 		api.Post("/downloads", h.AddDownload)
 		api.Get("/downloads/{id}", h.GetDownload)
+		api.Get("/downloads/{id}/torrent", h.DownloadTorrentFile)
 		api.Post("/downloads/{id}/pause", h.PauseDownload)
 		api.Post("/downloads/{id}/resume", h.ResumeDownload)
 		api.Delete("/downloads/{id}", h.DeleteDownload)
+		api.Post("/torrents/create", h.CreateTorrent)
 
 		api.Get("/stats", h.GetStats)
 		api.Get("/settings", h.GetSettings)
 		api.Put("/settings", h.UpdateSettings)
 		api.Post("/open-folder", h.OpenFolder)
+		api.Get("/folders", h.ListFolders)
+		api.Post("/folders", h.CreateFolder)
+		api.Post("/select-folder", h.SelectFolder)
 	})
 
 	// Static files / Frontend UI serving with SPA fallback

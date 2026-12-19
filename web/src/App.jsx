@@ -3,6 +3,7 @@ import { Navbar } from './components/Navbar';
 import { StatsOverview } from './components/StatsOverview';
 import { DownloadList } from './components/DownloadList';
 import { AddDownloadModal } from './components/AddDownloadModal';
+import { ShareTorrentModal } from './components/ShareTorrentModal';
 import { SettingsModal } from './components/SettingsModal';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { useWebSocket } from './hooks/useWebSocket';
@@ -10,6 +11,7 @@ import { api } from './services/api';
 
 export default function App() {
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [isShareOpen, setIsShareOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [appConfig, setAppConfig] = useState(null);
@@ -25,7 +27,7 @@ export default function App() {
         api.getStats(),
         api.getSettings(),
       ]);
-      setDownloads(items);
+      setDownloads(Array.isArray(items) ? items : []);
       setStats(currentStats);
       setAppConfig(settings);
     } catch (err) {
@@ -80,6 +82,7 @@ export default function App() {
         isConnected={isConnected}
         stats={stats}
         onOpenAddModal={() => setIsAddOpen(true)}
+        onOpenShareModal={() => setIsShareOpen(true)}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenFolder={() => handleOpenFolder()}
         onRefresh={refreshData}
@@ -114,10 +117,21 @@ export default function App() {
         defaultDir={appConfig?.download_dir}
       />
 
+      <ShareTorrentModal
+        isOpen={isShareOpen}
+        onClose={() => setIsShareOpen(false)}
+        onSuccess={refreshData}
+        defaultDir={appConfig?.download_dir}
+        appConfig={appConfig}
+      />
+
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        onSaved={(cfg) => setAppConfig(cfg)}
+        onSaved={(cfg) => {
+          setAppConfig(cfg);
+          refreshData();
+        }}
       />
 
       <DeleteConfirmModal
